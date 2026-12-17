@@ -4,6 +4,8 @@ import {
   captureGeometry,
   captureLayoutScope,
   captureProps,
+  captureText,
+  keepsLastSize,
   restoreGeometry,
   restoreLayoutDrift,
   restoreOrder,
@@ -431,6 +433,169 @@ describe('layout scope', () => {
     expect(scope.map(s => s.id)).toEqual(['AL', 'ABS']);
   });
 
+  it('records a hugging frame the layout cannot size back, in the flow or not', async () => {
+    const t = [
+      [1, 0, 0],
+      [0, 1, 0],
+    ];
+    const frame = (id: string, extra: Record<string, unknown>): Node => ({
+      id,
+      type: 'FRAME',
+      layoutMode: 'HORIZONTAL',
+      layoutPositioning: 'AUTO',
+      layoutSizingHorizontal: 'HUG',
+      layoutSizingVertical: 'FIXED',
+      width: 50,
+      height: 100,
+      relativeTransform: t,
+      children: [],
+      ...extra,
+    });
+    const top: Node = { ...frame('TOP', {}), layoutSizingHorizontal: 'FIXED' };
+    const hidden = { id: 'H', type: 'RECTANGLE', visible: false, layoutPositioning: 'AUTO' };
+    const absolute = { id: 'A', type: 'RECTANGLE', visible: true, layoutPositioning: 'ABSOLUTE' };
+    const shown = { id: 'S', type: 'RECTANGLE', visible: true, layoutPositioning: 'AUTO' };
+    const filling = (along: string, extra: Record<string, unknown> = {}): Node => ({
+      ...shown,
+      [along]: 'FILL',
+      ...extra,
+    });
+    const kids = [
+      frame('EMPTY', { parent: top }),
+      frame('HIDDEN', { parent: top, children: [hidden] }),
+      frame('ABSONLY', { parent: top, children: [absolute] }),
+      frame('FULL', { parent: top, children: [shown] }),
+      frame('COLUMN', {
+        parent: top,
+        layoutSizingHorizontal: 'FIXED',
+        layoutSizingVertical: 'HUG',
+      }),
+      frame('FIXED', { parent: top, layoutSizingHorizontal: 'FIXED' }),
+      frame('PLAIN', { parent: top, layoutMode: 'NONE' }),
+      frame('I1;3', { parent: top }),
+      // A child that FILLs the axis the frame hugs along; then the cases that do not count.
+      frame('ROWFILL', { parent: top, children: [filling('layoutSizingHorizontal')] }),
+      frame('COLFILL', {
+        parent: top,
+        layoutMode: 'VERTICAL',
+        layoutSizingHorizontal: 'FIXED',
+        layoutSizingVertical: 'HUG',
+        children: [filling('layoutSizingVertical')],
+      }),
+      frame('ACROSS', { parent: top, children: [filling('layoutSizingVertical')] }),
+      frame('HUGACROSS', {
+        parent: top,
+        layoutSizingHorizontal: 'FIXED',
+        layoutSizingVertical: 'HUG',
+        children: [filling('layoutSizingHorizontal')],
+      }),
+      frame('COLHUGACROSS', {
+        parent: top,
+        layoutMode: 'VERTICAL',
+        children: [filling('layoutSizingVertical')],
+      }),
+      frame('FILLLATER', {
+        parent: top,
+        children: [shown, filling('layoutSizingHorizontal')],
+      }),
+      frame('FILLHIDDEN', {
+        parent: top,
+        children: [filling('layoutSizingHorizontal', { visible: false }), shown],
+      }),
+      frame('FILLABS', {
+        parent: top,
+        children: [filling('layoutSizingHorizontal', { layoutPositioning: 'ABSOLUTE' }), shown],
+      }),
+      frame('GRIDFILL', {
+        parent: top,
+        layoutMode: 'GRID',
+        children: [filling('layoutSizingHorizontal')],
+      }),
+    ];
+    top.parent = { id: 'PAGE', type: 'PAGE' };
+    top.findAll = () => kids;
+    const store = new Map<string, Node>([top, ...kids].map(n => [n.id as string, n]));
+
+    // Each frame is one an op reaches.
+    const scope = await captureLayoutScope(
+      ctxFor(store),
+      kids.map(k => k.id as string),
+    );
+
+    expect(scope.map(s => s.id)).toEqual([
+      'TOP',
+      'EMPTY',
+      'HIDDEN',
+      'ABSONLY',
+      'COLUMN',
+      'ROWFILL',
+      'COLFILL',
+      'FILLLATER',
+    ]);
+  });
+
+  it('reads whether a child is in the flow only until one is', () => {
+    let reads = 0;
+    const cell = (id: string) => ({
+      id,
+      type: 'RECTANGLE',
+      layoutPositioning: 'AUTO',
+      layoutSizingHorizontal: 'FIXED',
+      get visible() {
+        reads += 1;
+        return true;
+      },
+    });
+    const row = {
+      id: 'ROW',
+      type: 'FRAME',
+      layoutMode: 'HORIZONTAL',
+      layoutSizingHorizontal: 'HUG',
+      layoutSizingVertical: 'FIXED',
+      children: Array.from({ length: 25 }, (_, i) => cell(`C${i}`)),
+    };
+
+    expect(keepsLastSize(row as unknown as BaseNode)).toBe(false);
+    expect(reads).toBe(1);
+  });
+
+  it('looks for a hugging frame that keeps its size only on the climb', async () => {
+    const frame = (id: string, extra: Record<string, unknown>): Node => ({
+      id,
+      type: 'FRAME',
+      layoutMode: 'HORIZONTAL',
+      layoutPositioning: 'AUTO',
+      layoutSizingHorizontal: 'HUG',
+      layoutSizingVertical: 'FIXED',
+      width: 50,
+      height: 100,
+      relativeTransform: [
+        [1, 0, 0],
+        [0, 1, 0],
+      ],
+      children: [],
+      ...extra,
+    });
+    const top: Node = { ...frame('TOP', {}), layoutSizingHorizontal: 'FIXED' };
+    const row = frame('ROW', { parent: top });
+    const cell = { id: 'CELL', type: 'RECTANGLE', visible: true, layoutPositioning: 'AUTO' };
+    const fill = { ...cell, id: 'FILL', parent: row, layoutSizingHorizontal: 'FILL' };
+    Object.assign(cell, { parent: row });
+    row.children = [fill, cell];
+    // Off the climb: an empty hugging frame and a row that hugs around a FILL child.
+    const away = frame('AWAY', { parent: top });
+    const otherRow = frame('OTHER', { parent: top, children: [{ ...fill, id: 'FILL2' }] });
+    top.parent = { id: 'PAGE', type: 'PAGE' };
+    top.findAll = () => [row, fill, cell, away, otherRow];
+    const store = new Map<string, Node>(
+      [top, row, fill, cell, away, otherRow].map(n => [n.id as string, n]),
+    );
+
+    const scope = await captureLayoutScope(ctxFor(store), ['CELL']);
+
+    expect(scope.map(s => s.id)).toEqual(['TOP', 'ROW']);
+  });
+
   it('puts a drifted constrained box back and leaves an undrifted one alone', async () => {
     const writes: string[] = [];
     const box = (id: string): Node => ({
@@ -472,7 +637,7 @@ describe('restoreText on text set along a path', () => {
     fontName: { family: 'Inter', style: 'Regular' },
     hyperlink: null,
   };
-  const fake = (type: 'TEXT' | 'TEXT_PATH') => {
+  const fake = (type: 'TEXT' | 'TEXT_PATH', linkNow: unknown = null) => {
     const setRangeHyperlink = vi.fn<(...args: unknown[]) => void>();
     const setRangeFontName = vi.fn<(...args: unknown[]) => void>();
     const node = {
@@ -488,7 +653,10 @@ describe('restoreText on text set along a path', () => {
         Object.fromEntries([
           ['start', 0],
           ['end', 5],
-          ...fields.map(f => [f, f in run ? (run as Record<string, unknown>)[f] : {}]),
+          ...fields.map(f => [
+            f,
+            f === 'hyperlink' ? linkNow : f in run ? (run as Record<string, unknown>)[f] : {},
+          ]),
         ]),
       ],
       getRangeTextStyleId: () => '',
@@ -508,6 +676,7 @@ describe('restoreText on text set along a path', () => {
       nodeBound: [],
       characters_binding: {},
       variables: {},
+      unlinked: true,
     };
     const figmaCtx = {
       mixed: Symbol('mixed'),
@@ -528,5 +697,142 @@ describe('restoreText on text set along a path', () => {
     await restoreText(t.figmaCtx, t.node as unknown as TextNode, t.snapshot);
     expect(t.setRangeHyperlink).toHaveBeenCalledWith(0, 5, null);
     expect(t.setRangeFontName).toHaveBeenCalled();
+  });
+
+  it('writes "no link" over the whole text when the node read null before and reads mixed now', async () => {
+    const t = fake('TEXT');
+    Object.assign(t.node, { hyperlink: (t.figmaCtx as { mixed: symbol }).mixed });
+    await restoreText(t.figmaCtx, t.node as unknown as TextNode, t.snapshot);
+    expect(t.setRangeHyperlink).toHaveBeenLastCalledWith(0, 'Round'.length, null);
+    expect(t.setRangeHyperlink).toHaveBeenCalledTimes(2);
+  });
+
+  it('leaves a mixed hyperlink alone when a run still holds a link, or the node was not unlinked', async () => {
+    const linked = fake('TEXT', { type: 'URL', value: 'https://example.com' });
+    Object.assign(linked.node, { hyperlink: (linked.figmaCtx as { mixed: symbol }).mixed });
+    await restoreText(linked.figmaCtx, linked.node as unknown as TextNode, linked.snapshot);
+    expect(linked.setRangeHyperlink).toHaveBeenCalledOnce();
+    const before = fake('TEXT');
+    Object.assign(before.node, { hyperlink: (before.figmaCtx as { mixed: symbol }).mixed });
+    await restoreText(before.figmaCtx, before.node as unknown as TextNode, {
+      ...before.snapshot,
+      unlinked: false,
+    });
+    expect(before.setRangeHyperlink).toHaveBeenCalledOnce();
+  });
+});
+
+describe('captureText over part of a text', () => {
+  const PATTERN = [{ type: 'PATTERN' }];
+  const SOLID = [{ type: 'SOLID', color: { r: 0, g: 0, b: 0 } }];
+  // Runs of 'aaaa\nbbbb\ncccc', each paragraph one run; `fills` gives the middle one its paints.
+  const fake = (middle: unknown = SOLID) => {
+    const runs = [
+      { start: 0, end: 5, fills: SOLID },
+      { start: 5, end: 10, fills: middle },
+      { start: 10, end: 14, fills: SOLID },
+    ];
+    const reads: (readonly [number, number] | 'all')[] = [];
+    const node = {
+      id: 'T',
+      type: 'TEXT',
+      characters: 'aaaa\nbbbb\ncccc',
+      fontName: { family: 'Inter', style: 'Regular' },
+      width: 100,
+      height: 40,
+      boundVariables: {},
+      getStyledTextSegments: (fields: string[], start?: number, end?: number) => {
+        reads.push(start === undefined ? 'all' : [start, end!]);
+        const from = start ?? 0;
+        const to = end ?? 14;
+        return runs
+          .filter(r => r.end > from && r.start < to)
+          .map(r =>
+            Object.fromEntries([
+              ...fields.map(f => [f, f === 'fills' ? r.fills : null]),
+              ['start', Math.max(r.start, from)],
+              ['end', Math.min(r.end, to)],
+            ]),
+          );
+      },
+    };
+    const figmaCtx = {
+      mixed: Symbol('mixed'),
+      loadFontAsync: async () => {},
+      variables: { getVariableByIdAsync: async (id: string) => ({ id }) },
+    } as unknown as typeof figma;
+    return { node: node as unknown as TextNode, figmaCtx, reads };
+  };
+
+  it('reads only the runs inside the spans, and records the spans', async () => {
+    const t = fake();
+    const snap = await captureText(t.figmaCtx, t.node, [{ start: 5, end: 10 }]);
+    expect(t.reads).toEqual([[5, 10]]);
+    expect(snap.segments.map(s => [s.start, s.end])).toEqual([[5, 10]]);
+    expect(snap.spans).toEqual([{ start: 5, end: 10 }]);
+    expect(snap.characters).toBe('aaaa\nbbbb\ncccc');
+  });
+
+  it('reads each span in order', async () => {
+    const t = fake();
+    const snap = await captureText(t.figmaCtx, t.node, [
+      { start: 0, end: 5 },
+      { start: 10, end: 14 },
+    ]);
+    expect(snap.segments.map(s => [s.start, s.end])).toEqual([
+      [0, 5],
+      [10, 14],
+    ]);
+  });
+
+  it('records the whole text, as batch does, without spans', async () => {
+    const t = fake();
+    const snap = await captureText(t.figmaCtx, t.node);
+    expect(t.reads).toEqual(['all']);
+    expect(snap.segments).toHaveLength(3);
+    expect(snap).not.toHaveProperty('spans');
+  });
+
+  it('records the whole text when a span holds a pattern fill, which goes back node-wide', async () => {
+    const t = fake(PATTERN);
+    const snap = await captureText(t.figmaCtx, t.node, [{ start: 5, end: 10 }]);
+    expect(t.reads).toEqual([[5, 10], 'all']);
+    expect(snap.segments).toHaveLength(3);
+    expect(snap).not.toHaveProperty('spans');
+  });
+
+  it('compares OpenType features over the spans alone on restore', async () => {
+    const t = fake();
+    const snap = await captureText(t.figmaCtx, t.node, [{ start: 5, end: 10 }]);
+    const node = Object.assign(t.node, {
+      getRangeTextStyleId: () => null,
+      getRangeFillStyleId: () => null,
+      setRangeFills: vi.fn<(...a: unknown[]) => void>(),
+    });
+    t.reads.length = 0;
+    const note = await restoreText(t.figmaCtx, node, snap);
+    expect(note).toBeUndefined();
+    expect(t.reads).toEqual([[5, 10]]);
+    expect(node.setRangeFills).toHaveBeenCalledExactlyOnceWith(5, 10, SOLID);
+  });
+
+  it('compares every span, not only the first', async () => {
+    const t = fake();
+    const spans = [
+      { start: 0, end: 5 },
+      { start: 10, end: 14 },
+    ];
+    const snap = await captureText(t.figmaCtx, t.node, spans);
+    const node = Object.assign(t.node, {
+      getRangeTextStyleId: () => null,
+      getRangeFillStyleId: () => null,
+      setRangeFills: vi.fn<(...a: unknown[]) => void>(),
+    });
+    t.reads.length = 0;
+    expect(await restoreText(t.figmaCtx, node, snap)).toBeUndefined();
+    expect(t.reads).toEqual([
+      [0, 5],
+      [10, 14],
+    ]);
   });
 });

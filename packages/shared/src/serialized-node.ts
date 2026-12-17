@@ -742,7 +742,7 @@ export interface SerializedNode {
   blendMode?: string;
   /** True when this node clips its later siblings (a mask) — its fill defines the visible shape. */
   isMask?: boolean;
-  /** How the mask clips: ALPHA / LUMINANCE / GEOMETRY (only meaningful when isMask). */
+  /** How the mask clips: ALPHA / VECTOR / LUMINANCE (only meaningful when isMask). */
   maskType?: string;
   /**
    * Ellipse arc geometry (EllipseNode only) → a pie slice / gauge (partial sweep) or a ring / donut
@@ -784,7 +784,8 @@ export interface SerializedNode {
   renderBounds?: SerializedBounds;
   effects?: readonly SerializedEffect[];
   layout?: SerializedAutoLayout;
-  // how this node sizes/positions itself inside an auto-layout parent
+  // how this node sizes/positions itself inside an auto-layout parent; the two sizing fields also
+  // on an auto-layout frame outside one (HUG or FIXED: a component, a frame on the page)
   layoutSizingHorizontal?: string;
   layoutSizingVertical?: string;
   layoutGrow?: number;

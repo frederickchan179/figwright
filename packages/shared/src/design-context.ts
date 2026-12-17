@@ -158,7 +158,7 @@ export interface DesignContextNode {
   blendMode?: string;
   /** True when this node masks (clips) its later siblings. */
   isMask?: boolean;
-  /** Mask clipping mode: ALPHA / LUMINANCE / GEOMETRY (only when isMask). */
+  /** Mask clipping mode: ALPHA / VECTOR / LUMINANCE (only when isMask). */
   maskType?: string;
   /**
    * Ellipse arc geometry (EllipseNode only): a partial sweep → pie slice / gauge, or a non-zero
@@ -195,7 +195,8 @@ export interface DesignContextNode {
   // auto-layout / positioning — surfaced to the main grounding tool (not just get_node) so codegen
   // reads exact padding / gap / justify / align instead of inferring them from geometry. H/V carry
   // itemSpacing + align on `layout`; GRID carries grid counts/gaps on `layout` + per-child placement
-  // on `gridChild`.
+  // on `gridChild`. layoutSizing* is a child's sizing in its auto-layout parent, and an
+  // auto-layout frame's own (HUG / FIXED) where its parent has no auto layout.
   layout?: SerializedAutoLayout;
   layoutSizingHorizontal?: string;
   layoutSizingVertical?: string;
@@ -675,7 +676,8 @@ export const LAYOUT_FIELDS = [
   // Auto-layout / grid: the container's own flex or grid system.
   'layout',
   'layoutGrids',
-  // How this node sizes and places itself inside its parent's layout.
+  // How this node sizes and places itself inside its parent's layout (the sizing, too, for an
+  // auto-layout frame outside one).
   'layoutSizingHorizontal',
   'layoutSizingVertical',
   'layoutGrow',
